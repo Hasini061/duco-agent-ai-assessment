@@ -1,0 +1,14 @@
+
+streamlit
+langgraph
+langchain-core
+pydantic
+python-dotenv
+google-genai
+PyMuPDF
+Pillow
+pytesseract
+plotly
+pandas
+reportlab
+gTTS
