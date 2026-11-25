@@ -5,11 +5,13 @@ from pathlib import Path
 
 import pandas as pd
 import plotly.express as px
+import plotly.graph_objects as go
 import streamlit as st
 
 from agents.intake_agent import process_documents
 from agents.workflow_agent import run_duco_workflow
 from agents.letter_agent import generate_all_letters
+from core.reporting import generate_audio_briefing
 
 
 # --------------------------------------------------
@@ -18,7 +20,7 @@ from agents.letter_agent import generate_all_letters
 
 st.set_page_config(
     page_title="DuCO-Agent",
-    page_icon="🏥",
+    page_icon="D",
     layout="wide",
 )
 
@@ -59,15 +61,21 @@ def as_dict(value):
 def show_json(title, data):
     """Display structured information in an expandable section."""
     with st.expander(title):
-        st.json(data, expanded=False)
+        st.json(as_dict(data) or data, expanded=False)
 
+
+# --------------------------------------------------
+# PATIENT AND CLAIM SUMMARY
+# --------------------------------------------------
 
 def render_patient_claims(intake):
-    """Display patient and claim information."""
+
     st.subheader("Patient and Claim Summary")
 
     for patient in intake.patients:
+
         with st.expander(patient.name, expanded=True):
+
             col1, col2 = st.columns(2)
 
             col1.write("**Role**")
@@ -85,7 +93,9 @@ def render_patient_claims(intake):
             ]
 
             for claim in claims:
+
                 st.markdown(f"**Service:** {claim.service_type}")
+
                 st.write(
                     f"**Claim amount:** {money(claim.total_amount_inr)}"
                 )
@@ -107,18 +117,24 @@ def render_patient_claims(intake):
                 )
 
                 st.write("**Diagnoses**")
+
                 st.write(
                     ", ".join(claim.clinical_record.diagnosis)
                     or "Not supplied"
                 )
 
                 st.write("**Clinical findings**")
+
                 for finding in claim.clinical_record.findings:
                     st.write(f"- {finding}")
 
 
+# --------------------------------------------------
+# COB RESULTS AND VISUALIZATIONS
+# --------------------------------------------------
+
 def render_cob_results(cob):
-    """Display COB financial results and a payment chart."""
+
     st.subheader("Coordination of Benefits Results")
 
     cob = as_dict(cob)
@@ -128,6 +144,7 @@ def render_cob_results(cob):
     secondary = cob.get("total_secondary_payment_inr", 0)
     patient = cob.get("total_patient_payment_inr", 0)
 
+    # Financial summary
     col1, col2, col3, col4 = st.columns(4)
 
     col1.metric("Total claim amount", money(total_claim))
@@ -135,10 +152,12 @@ def render_cob_results(cob):
     col3.metric("Secondary insurer", money(secondary))
     col4.metric("Estimated patient payment", money(patient))
 
+    # Existing payment breakdown chart
     if all(
         isinstance(value, (int, float))
         for value in [primary, secondary, patient]
     ):
+
         chart_data = pd.DataFrame(
             {
                 "Payment Source": [
@@ -167,9 +186,55 @@ def render_cob_results(cob):
 
         st.plotly_chart(fig, use_container_width=True)
 
+    # New waterfall chart
+    st.subheader("Insurance Cost Flow")
+
+    waterfall = go.Figure(
+        go.Waterfall(
+            name="Claim allocation",
+            orientation="v",
+            measure=[
+                "absolute",
+                "relative",
+                "relative",
+                "total",
+            ],
+            x=[
+                "Total Claims",
+                "Primary Insurer",
+                "Secondary Insurer",
+                "Patient Payment",
+            ],
+            y=[
+                total_claim,
+                -primary,
+                -secondary,
+                -patient,
+            ],
+            text=[
+                money(total_claim),
+                money(primary),
+                money(secondary),
+                money(patient),
+            ],
+            textposition="outside",
+        )
+    )
+
+    waterfall.update_layout(
+        title="Illustrative Coordination of Benefits",
+        yaxis_title="Amount (INR)",
+        xaxis_title="",
+        showlegend=False,
+    )
+
+    st.plotly_chart(waterfall, use_container_width=True)
+
+    # Claim-level breakdown
     claims = cob.get("claims", [])
 
     if claims:
+
         st.markdown("**Claim-level breakdown**")
 
         st.dataframe(
@@ -186,8 +251,82 @@ def render_cob_results(cob):
     )
 
 
+# --------------------------------------------------
+# AUDIO CASE BRIEFING
+# --------------------------------------------------
+
+def render_audio_briefing(intake, cob):
+
+    st.subheader("Audio Case Briefing")
+
+    # Generate audio only once for the current analysis.
+    if "audio_briefing_bytes" not in st.session_state:
+
+        if "audio_briefing_error" not in st.session_state:
+
+            try:
+
+                audio_path, narration = generate_audio_briefing(
+                    intake,
+                    cob,
+                )
+
+                audio_bytes = Path(audio_path).read_bytes()
+
+                st.session_state["audio_briefing_bytes"] = audio_bytes
+                st.session_state["audio_briefing_text"] = narration
+
+            except Exception as error:
+
+                st.session_state["audio_briefing_error"] = str(error)
+
+    # Display generated audio
+    if "audio_briefing_bytes" in st.session_state:
+
+        st.write("Listen to the patient-friendly case summary:")
+
+        audio_bytes = st.session_state["audio_briefing_bytes"]
+
+        st.audio(
+            audio_bytes,
+            format="audio/mp3",
+        )
+
+        st.download_button(
+            label="Download Audio Briefing",
+            data=audio_bytes,
+            file_name="duco_case_briefing.mp3",
+            mime="audio/mpeg",
+            use_container_width=True,
+        )
+
+        with st.expander("View briefing transcript"):
+
+            st.write(
+                st.session_state["audio_briefing_text"]
+            )
+
+    else:
+
+        st.warning(
+            "Audio generation is currently unavailable. "
+            "The written case summary and financial results remain available."
+        )
+
+        st.caption(
+            st.session_state.get(
+                "audio_briefing_error",
+                "Audio could not be generated.",
+            )
+        )
+
+
+# --------------------------------------------------
+# WORKFLOW REPORTS
+# --------------------------------------------------
+
 def render_workflow_reports(result):
-    """Display validation, insurance and reflection reports."""
+
     st.subheader("Agent Workflow Results")
 
     stages = [
@@ -198,40 +337,54 @@ def render_workflow_reports(result):
     ]
 
     for title, report in stages:
+
         if report is not None:
+
             st.success(f"{title}: completed")
+
             show_json(title, report)
 
-    reflection = result.get("reflection_report", {})
+    reflection = as_dict(
+        result.get("reflection_report", {})
+    )
 
     if reflection.get("passed"):
+
         st.success("Reflection audit passed.")
+
     else:
+
         st.error("Human review is required.")
 
         for error in reflection.get("errors", []):
             st.write(f"- {error}")
 
     if result.get("status") == "human_review_required":
+
         st.warning(
             "The workflow requires human review before the results "
             "are used for an insurance submission."
         )
 
 
+# --------------------------------------------------
+# INSURANCE LETTER DOWNLOADS
+# --------------------------------------------------
+
 def render_letters(letter_paths):
-    """Provide PDF download buttons."""
+
     st.subheader("Generated Insurance Letters")
 
     for path in letter_paths:
+
         path = Path(path)
 
         if not path.exists():
+
             st.warning(f"Missing PDF: {path.name}")
             continue
 
-        with open(path, "rb") as file:
-            pdf_bytes = file.read()
+        pdf_bytes = path.read_bytes()
 
         st.download_button(
             label=f"Download {path.name}",
@@ -268,15 +421,18 @@ st.sidebar.info(
 st.header("1. Upload Case Documents")
 
 if demo_mode:
+
     st.info(
         "Demo mode is enabled. The predefined case data will be used. "
         "Uploaded files are not required."
     )
 
 else:
+
     col1, col2 = st.columns(2)
 
     with col1:
+
         invoice_file = st.file_uploader(
             "Priya's PT invoice",
             type=["png", "jpg", "jpeg"],
@@ -290,6 +446,7 @@ else:
         )
 
     with col2:
+
         estimate_file = st.file_uploader(
             "Surgeon's estimate",
             type=["png", "jpg", "jpeg"],
@@ -317,7 +474,18 @@ run_button = st.button(
 
 if run_button:
 
+    # Reset previous analysis and audio results.
+    st.session_state["analysis_complete"] = False
+
+    for key in [
+        "audio_briefing_bytes",
+        "audio_briefing_text",
+        "audio_briefing_error",
+    ]:
+        st.session_state.pop(key, None)
+
     try:
+
         with st.spinner("Running DuCO-Agent workflow..."):
 
             # --------------------------------------
@@ -325,9 +493,15 @@ if run_button:
             # --------------------------------------
 
             if demo_mode:
-                intake = process_documents(demo_mode=True)
+
+                intake = process_documents(
+                    demo_mode=True
+                )
+
+                result = run_duco_workflow(intake)
 
             else:
+
                 uploaded_files = {
                     "invoice": invoice_file,
                     "mri": mri_file,
@@ -336,70 +510,78 @@ if run_button:
                 }
 
                 missing = [
-                    name for name, uploaded in uploaded_files.items()
+                    name
+                    for name, uploaded in uploaded_files.items()
                     if uploaded is None
                 ]
 
                 if missing:
+
                     st.error(
                         "Please upload all four documents: "
                         + ", ".join(missing)
                     )
+
                     st.stop()
 
-                # Save Streamlit uploads temporarily because the
-                # intake agent expects filesystem paths.
+                # Save uploads temporarily because the intake
+                # agent expects filesystem paths.
                 with tempfile.TemporaryDirectory() as temp_dir:
 
                     file_paths = {}
 
                     for name, uploaded in uploaded_files.items():
+
                         suffix = Path(uploaded.name).suffix
 
                         saved_path = Path(temp_dir) / (
                             name + suffix
                         )
 
-                        saved_path.write_bytes(uploaded.getvalue())
+                        saved_path.write_bytes(
+                            uploaded.getvalue()
+                        )
+
                         file_paths[name] = str(saved_path)
 
+                    # Process uploaded documents.
                     intake = process_documents(
                         files=file_paths,
                         demo_mode=False,
                     )
 
-                    # ----------------------------------
-                    # STEP B: RUN LANGGRAPH WORKFLOW
-                    # ----------------------------------
-
+                    # Run LangGraph workflow while the files
+                    # are still available.
                     result = run_duco_workflow(intake)
 
-                    # Save structured results before leaving
-                    # the temporary directory.
-                    st.session_state["intake"] = intake
-                    st.session_state["workflow_result"] = result
-
-            if demo_mode:
-                result = run_duco_workflow(intake)
-
-                st.session_state["intake"] = intake
-                st.session_state["workflow_result"] = result
+            # Save analysis results.
+            st.session_state["intake"] = intake
+            st.session_state["workflow_result"] = result
 
             # --------------------------------------
-            # STEP C: GENERATE PDF LETTERS
+            # STEP B: GENERATE PDF LETTERS
             # --------------------------------------
 
             claims_by_patient = {
-                claim.patient for claim in intake.claims
+                claim.patient
+                for claim in intake.claims
             }
 
-            required_patients = {"Priya Sen", "Aarav Sen"}
+            required_patients = {
+                "Priya Sen",
+                "Aarav Sen",
+            }
 
             if required_patients.issubset(claims_by_patient):
+
                 letter_paths = generate_all_letters(intake)
+
                 st.session_state["letter_paths"] = letter_paths
+
             else:
+
                 st.session_state["letter_paths"] = []
+
                 st.warning(
                     "The extracted patient names do not match the "
                     "letter generator's expected names. Please review "
@@ -411,6 +593,7 @@ if run_button:
         st.success("Case analysis completed.")
 
     except Exception as error:
+
         st.session_state["analysis_complete"] = False
 
         st.error(f"Analysis failed: {error}")
@@ -425,6 +608,7 @@ if run_button:
 if st.session_state.get("analysis_complete", False):
 
     intake = st.session_state["intake"]
+
     result = st.session_state["workflow_result"]
 
     st.divider()
@@ -434,37 +618,61 @@ if st.session_state.get("analysis_complete", False):
     st.write(f"**Case ID:** {intake.case_id}")
 
     if intake.source_files:
-        st.write("**Source documents:**", ", ".join(intake.source_files))
+
+        st.write(
+            "**Source documents:**",
+            ", ".join(intake.source_files),
+        )
 
     if intake.extraction_warnings:
+
         with st.expander("Extraction warnings"):
+
             for warning in intake.extraction_warnings:
                 st.warning(warning)
 
     if intake.needs_human_review:
+
         st.warning(
             "The intake indicates that human review is required."
         )
 
+    # Workflow reports
     render_workflow_reports(result)
 
     st.divider()
 
+    # Patient information
     render_patient_claims(intake)
 
     st.divider()
 
-    render_cob_results(result.get("cob_report", {}))
+    # COB financial results
+    cob = result.get("cob_report", {})
+
+    render_cob_results(cob)
 
     st.divider()
 
+    # Audio briefing
+    render_audio_briefing(intake, cob)
+
+    st.divider()
+
+    # Insurance letters
     st.header("4. Insurance Letter Downloads")
 
-    letter_paths = st.session_state.get("letter_paths", [])
+    letter_paths = st.session_state.get(
+        "letter_paths",
+        [],
+    )
 
     if letter_paths:
+
         render_letters(letter_paths)
+
     else:
+
         st.info(
             "No letters were generated. Check the patient names "
             "and intake data."
