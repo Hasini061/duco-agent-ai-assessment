@@ -46,28 +46,20 @@ def test_conditional_routing():
         "max_retries": 1,
     }
 
-    
-def route_after_reflection(state: DuCOState):
-    """Route based on clinical and financial validation."""
+    assert route_after_reflection(state) == "approved"
 
-    # Clinical errors need human review, not a financial retry.
-    clinical = state.get("clinical_report", {})
+    # Failed reflection should retry once
+    state["reflection_report"] = {"passed": False}
 
-    if not clinical.get("all_passed", False):
-        return "human_review"
+    assert route_after_reflection(state) == "retry"
 
-    reflection = state["reflection_report"]
+    # Failed reflection after retry should request human review
+    state["retry_count"] = 1
 
-    if reflection["passed"]:
-        return "approved"
+    assert route_after_reflection(state) == "human_review"
 
-    # Retry financial calculation only once.
-    if state.get("retry_count", 0) < state.get("max_retries", 1):
-        return "retry"
+    print("Conditional routing test passed!")
 
-    return "human_review"
-
-print("\n[OUTPUT AGENT] Validated results ready for reporting.")
 
 if __name__ == "__main__":
 
@@ -75,20 +67,3 @@ if __name__ == "__main__":
     test_conditional_routing()
 
     print("\nAll LangGraph tests passed!")
-
-def save_workflow_diagram(output_path="docs/duco_workflow.png"):
-    """Export the LangGraph architecture as a PNG."""
-
-    from pathlib import Path
-
-    app = build_duco_graph()
-
-    Path(output_path).parent.mkdir(
-        parents=True, exist_ok=True
-    )
-
-    image = app.get_graph().draw_mermaid_png()
-
-    Path(output_path).write_bytes(image)
-
-    print(f"Workflow diagram saved to {output_path}")
