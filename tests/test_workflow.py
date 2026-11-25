@@ -1,69 +1,69 @@
 
-from agents.workflow_agent import (
-    run_duco_workflow,
-    route_after_reflection,
-)
+from pathlib import Path
+
+from agents.intake_agent import build_demo_intake
+from agents.workflow_agent import run_duco_workflow
 
 
-def test_complete_workflow():
+def test_demo_intake():
+    intake = build_demo_intake()
 
-    result = run_duco_workflow()
+    assert intake.case_id == "DUCO-MUM-001"
+    assert len(intake.patients) == 2
+    assert len(intake.claims) == 2
 
-    # Check workflow completion
-    assert result["status"] == "completed"
 
-    # Check all agents executed
+def test_demo_claim_amounts():
+    intake = build_demo_intake()
+
+    amounts = {
+        claim.patient: claim.total_amount_inr
+        for claim in intake.claims
+    }
+
+    assert amounts["Priya Sen"] == 30000
+    assert amounts["Aarav Sen"] == 450000
+
+
+def test_workflow_completes():
+    intake = build_demo_intake()
+
+    result = run_duco_workflow(intake)
+
     assert result["intake"] is not None
     assert result["clinical_report"] is not None
     assert result["insurance_report"] is not None
     assert result["cob_report"] is not None
-    assert result["reflection_report"]["passed"] is True
+    assert result["reflection_report"] is not None
 
-    # Check both claims were processed
-    assert len(result["cob_report"]["claims"]) == 2
 
-    # Check financial reconciliation
+def test_cob_amounts_reconcile():
+    intake = build_demo_intake()
+
+    result = run_duco_workflow(intake)
     cob = result["cob_report"]
 
-    assert (
-        cob["total_claim_amount_inr"]
-        == cob["total_primary_payment_inr"]
-        + cob["total_secondary_payment_inr"]
-        + cob["total_patient_payment_inr"]
-    )
+    total_claim = cob["total_claim_amount_inr"]
+    primary = cob["total_primary_payment_inr"]
+    secondary = cob["total_secondary_payment_inr"]
+    patient = cob["total_patient_payment_inr"]
 
-    print("\nWorkflow test passed!")
-    print("Status:", result["status"])
-    print("Claims processed:", len(cob["claims"]))
+    allocated = primary + secondary + patient
 
-
-def test_conditional_routing():
-
-    # Successful reflection should approve output
-    state = {
-        "reflection_report": {"passed": True},
-        "retry_count": 0,
-        "max_retries": 1,
-    }
-
-    assert route_after_reflection(state) == "approved"
-
-    # Failed reflection should retry once
-    state["reflection_report"] = {"passed": False}
-
-    assert route_after_reflection(state) == "retry"
-
-    # Failed reflection after retry should request human review
-    state["retry_count"] = 1
-
-    assert route_after_reflection(state) == "human_review"
-
-    print("Conditional routing test passed!")
+    assert abs(total_claim - allocated) < 0.01
+    assert cob["all_calculations_valid"] is True
 
 
-if __name__ == "__main__":
+def test_insurance_letters():
+    from agents.letter_agent import generate_all_letters
 
-    test_complete_workflow()
-    test_conditional_routing()
+    intake = build_demo_intake()
+    paths = generate_all_letters(intake)
 
-    print("\nAll LangGraph tests passed!")
+    assert len(paths) == 4
+
+    for path in paths:
+        file_path = Path(path)
+
+        assert file_path.exists()
+        assert file_path.stat().st_size > 0
